@@ -4,12 +4,13 @@ import tkinter as tk
 import unittest
 from pathlib import Path
 
-import app as ui
-import ccs_models as core
-import theme
-import widgets
-from formatting import filter_indices, fmt_ctx, parse_tokens, sort_indices
-from workflows import models_from, preview_summary
+from api_switch import storage
+from api_switch.formatting import filter_indices, fmt_ctx, parse_tokens, sort_indices
+from api_switch.models import DEFAULT_CONTEXT, DEFAULT_OUTPUT, Model
+from api_switch.ui import theme, widgets
+from api_switch.ui.app import App
+from api_switch.ui.preferences import UiPreferences
+from api_switch.workflows import ApplyRequest, preview_summary
 
 
 class TokenParsingTests(unittest.TestCase):
@@ -43,9 +44,9 @@ class TokenParsingTests(unittest.TestCase):
 class FilterSortTests(unittest.TestCase):
     def setUp(self) -> None:
         self.models = [
-            core.Model(id="claude-sonnet-4-5", display_name="Sonnet 4.5", owned_by="anthropic", context=200_000),
-            core.Model(id="gpt-5.2-codex", display_name="Codex", owned_by="openai", context=0),
-            core.Model(id="gemini-3-pro", display_name="Gemini Pro", owned_by="google", context=1_000_000),
+            Model(id="claude-sonnet-4-5", display_name="Sonnet 4.5", owned_by="anthropic", context=200_000),
+            Model(id="gpt-5.2-codex", display_name="Codex", owned_by="openai", context=0),
+            Model(id="gemini-3-pro", display_name="Gemini Pro", owned_by="google", context=1_000_000),
         ]
         self.order = list(range(len(self.models)))
 
@@ -65,7 +66,7 @@ class FilterSortTests(unittest.TestCase):
         self.assertEqual(sort_indices(self.models, "ctx", True), [2, 0, 1])
 
     def test_sort_keeps_fetch_order_for_equal_keys(self) -> None:
-        models = [core.Model(id="same"), core.Model(id="same"), core.Model(id="other")]
+        models = [Model(id="same"), Model(id="same"), Model(id="other")]
         self.assertEqual(sort_indices(models, "id", False), [2, 0, 1])
 
 
@@ -103,12 +104,20 @@ class ConfigTests(unittest.TestCase):
     def test_defaults_and_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "ui.json"
-            self.assertEqual(ui.load_ui_config(path), {"theme": "system", "geometry": "", "log_collapsed": False})
-            ui.save_ui_config(path, {"theme": "dark", "geometry": "1200x800+10+20", "log_collapsed": True})
-            loaded = ui.load_ui_config(path)
-            self.assertEqual(loaded["theme"], "dark")
-            self.assertEqual(loaded["geometry"], "1200x800+10+20")
-            self.assertTrue(loaded["log_collapsed"])
+            self.assertEqual(UiPreferences.load(path), UiPreferences())
+            UiPreferences(
+                theme="dark", geometry="1200x800+10+20", log_collapsed=True
+            ).save(path)
+            loaded = UiPreferences.load(path)
+            self.assertEqual(loaded.theme, "dark")
+            self.assertEqual(loaded.geometry, "1200x800+10+20")
+            self.assertTrue(loaded.log_collapsed)
+
+    def test_corrupt_file_falls_back_to_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ui.json"
+            path.write_text("{not json", encoding="utf-8")
+            self.assertEqual(UiPreferences.load(path), UiPreferences())
 
 
 class PaletteTests(unittest.TestCase):
@@ -152,34 +161,34 @@ class AppSmokeTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         root = Path(self._tmp.name)
-        self._old_db = core.DB_PATH
-        self._old_catalog = core.CODEX_CATALOG
-        self._old_backup = core.BACKUP_DIR
-        self._old_out = core.OUT_DIR
-        core.DB_PATH = root / "cc-switch.db"
-        core.CODEX_CATALOG = root / "cc-switch-model-catalog.json"
-        core.BACKUP_DIR = root / "backups"
-        core.OUT_DIR = root / "out"
+        self._old_db = storage.DB_PATH
+        self._old_catalog = storage.CODEX_CATALOG
+        self._old_backup = storage.BACKUP_DIR
+        self._old_out = storage.OUT_DIR
+        storage.DB_PATH = root / "cc-switch.db"
+        storage.CODEX_CATALOG = root / "cc-switch-model-catalog.json"
+        storage.BACKUP_DIR = root / "backups"
+        storage.OUT_DIR = root / "out"
         try:
-            self.app = ui.App(config_path=root / "ui.json")
+            self.app = App(config_path=root / "ui.json")
         except tkinter.TclError as exc:
             self.skipTest(f"没有可用的显示：{exc}")
         self.app.withdraw()
 
     def tearDown(self) -> None:
         self.app.destroy()
-        core.DB_PATH = self._old_db
-        core.CODEX_CATALOG = self._old_catalog
-        core.BACKUP_DIR = self._old_backup
-        core.OUT_DIR = self._old_out
+        storage.DB_PATH = self._old_db
+        storage.CODEX_CATALOG = self._old_catalog
+        storage.BACKUP_DIR = self._old_backup
+        storage.OUT_DIR = self._old_out
         self._tmp.cleanup()
 
     def test_render_and_selection(self) -> None:
         app = self.app
         app.models = [
-            core.Model(id="claude-sonnet-4-5", display_name="Sonnet 4.5", owned_by="anthropic", context=200_000),
-            core.Model(id="gpt-5.2-codex", display_name="Codex", owned_by="openai", context=0),
-            core.Model(id="gemini-3-pro", display_name="Gemini Pro", owned_by="google", context=1_000_000),
+            Model(id="claude-sonnet-4-5", display_name="Sonnet 4.5", owned_by="anthropic", context=200_000),
+            Model(id="gpt-5.2-codex", display_name="Codex", owned_by="openai", context=0),
+            Model(id="gemini-3-pro", display_name="Gemini Pro", owned_by="google", context=1_000_000),
         ]
         app.render()
         self.assertEqual(app.visible, [0, 1, 2])
@@ -212,8 +221,8 @@ class AppSmokeTests(unittest.TestCase):
     def test_payload_and_action_state(self) -> None:
         app = self.app
         app.models = [
-            core.Model(id="claude-sonnet-4-5", display_name="Sonnet", owned_by="anthropic", context=200_000),
-            core.Model(id="gpt-5.2-codex", display_name="Codex", owned_by="openai"),
+            Model(id="claude-sonnet-4-5", display_name="Sonnet", owned_by="anthropic", context=200_000),
+            Model(id="gpt-5.2-codex", display_name="Codex", owned_by="openai"),
         ]
         app.render()
         app.picked = {0, 1}
@@ -225,17 +234,20 @@ class AppSmokeTests(unittest.TestCase):
         self.assertEqual(app.reason.cget("text"), "")
         self.assertTrue(app.apply_btn._enabled)
 
-        body = app.payload()
-        self.assertEqual(body["mode"], "list")
-        self.assertEqual(body["app"], "claude")
-        self.assertEqual(body["providerId"], "provider-1")
-        self.assertEqual(len(body["models"]), 2)
-        self.assertEqual(body["context"], 1_000_000)
-        self.assertEqual([m.id for m in models_from(body)], ["claude-sonnet-4-5", "gpt-5.2-codex"])
+        request = app.payload()
+        self.assertEqual(request.mode, "list")
+        self.assertEqual(request.app, "claude")
+        self.assertEqual(request.provider_id, "provider-1")
+        self.assertEqual(len(request.models), 2)
+        self.assertEqual(request.context, 1_000_000)
+        self.assertEqual(
+            [model.id for model in request.models],
+            ["claude-sonnet-4-5", "gpt-5.2-codex"],
+        )
 
     def test_validation_and_reason(self) -> None:
         app = self.app
-        app.models = [core.Model(id="claude-sonnet-4-5")]
+        app.models = [Model(id="claude-sonnet-4-5")]
         app.picked = {0}
         app.app.set("opencode")
         app.sync_mode()
@@ -255,7 +267,7 @@ class AppSmokeTests(unittest.TestCase):
 
     def test_inactive_param_text_does_not_break_payload(self) -> None:
         app = self.app
-        app.models = [core.Model(id="claude-sonnet-4-5")]
+        app.models = [Model(id="claude-sonnet-4-5")]
         app.picked = {0}
         app.provider_ids = ["provider-1"]
         app.provider.configure(values=["测试卡（provider-1）"])
@@ -265,9 +277,9 @@ class AppSmokeTests(unittest.TestCase):
         app.out_var.set("xyz")
         app._validate_params()
         self.assertEqual(app.reason.cget("text"), "")
-        body = app.payload()
-        self.assertEqual(body["context"], 1_000_000)
-        self.assertEqual(body["output"], 131_072)
+        request = app.payload()
+        self.assertEqual(request.context, DEFAULT_CONTEXT)
+        self.assertEqual(request.output, DEFAULT_OUTPUT)
 
     def test_max_context_button_disabled_outside_scope(self) -> None:
         app = self.app
@@ -307,16 +319,15 @@ class AppSmokeTests(unittest.TestCase):
             if on_done:
                 on_done(rows)
 
-        app._work = fake_work
+        app.tasks.submit = fake_work
         app.load_providers(select_id="p2")
         self.assertEqual(app._current_provider_id(), "p2")
         app.load_providers()
         self.assertEqual(app._current_provider_id(), "p2")
 
     def test_preview_summary_requires_models(self) -> None:
-        body = {"mode": "list", "app": "claude", "models": [], "providerId": None}
         with self.assertRaises(ValueError):
-            preview_summary(body)
+            preview_summary(ApplyRequest(models=()))
 
     def test_theme_switch(self) -> None:
         app = self.app

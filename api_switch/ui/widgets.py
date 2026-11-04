@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
 
-from theme import CARD_RADIUS, CONTROL_RADIUS
+from .theme import CARD_RADIUS, CONTROL_RADIUS
 
 
 def rounded_rect(canvas: tk.Canvas, x1, y1, x2, y2, radius, **kwargs):

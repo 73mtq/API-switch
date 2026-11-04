@@ -8,3 +8,5 @@ out/
 .DS_Store
 .vscode/
 .idea/
+# hindsight MCP registration (machine-specific)
+.trae/mcp.json

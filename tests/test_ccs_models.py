@@ -6,7 +6,8 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-import ccs_models as core
+from api_switch import actions, cards, cli, endpoints, storage, workflows
+from api_switch.models import Model, parse_models_response, redact
 
 
 def make_db(path: Path, *, codex: bool = True) -> None:
@@ -77,16 +78,18 @@ class TempDbCase(unittest.TestCase):
         self.root = root
         self.db_path = root / "cc-switch.db"
         self.catalog_path = root / "catalog.json"
-        self.old_backup_dir = core.BACKUP_DIR
-        self.old_db_path = core.DB_PATH
-        self.old_catalog = core.CODEX_CATALOG
-        core.BACKUP_DIR = root / "backups"
+        self.old_backup_dir = storage.BACKUP_DIR
+        self.old_db_path = storage.DB_PATH
+        self.old_catalog = storage.CODEX_CATALOG
+        storage.BACKUP_DIR = root / "backups"
+        storage.DB_PATH = self.db_path
+        storage.CODEX_CATALOG = self.catalog_path
         make_db(self.db_path)
 
     def tearDown(self) -> None:
-        core.BACKUP_DIR = self.old_backup_dir
-        core.DB_PATH = self.old_db_path
-        core.CODEX_CATALOG = self.old_catalog
+        storage.BACKUP_DIR = self.old_backup_dir
+        storage.DB_PATH = self.old_db_path
+        storage.CODEX_CATALOG = self.old_catalog
         self.tmp.cleanup()
 
     def provider_settings(self, provider_id: str = "provider-1") -> dict:
@@ -129,8 +132,8 @@ class CodexMergeTests(TempDbCase):
             encoding="utf-8",
         )
 
-    def apply(self, models: list[core.Model], *, merge: bool) -> dict:
-        return core.apply_codex(
+    def apply(self, models: list[Model], *, merge: bool) -> dict:
+        return actions.apply_codex(
             models,
             "provider-1",
             context=999,
@@ -144,7 +147,7 @@ class CodexMergeTests(TempDbCase):
 
     def test_merge_preserves_existing_entries_and_is_idempotent(self) -> None:
         models = [
-            core.Model(
+            Model(
                 id="model-b",
                 display_name="Model B",
                 context=42,
@@ -152,7 +155,7 @@ class CodexMergeTests(TempDbCase):
                 reasoning_levels=["low", "high"],
                 default_reasoning_level="high",
             ),
-            core.Model(id="model-a", display_name="Model A New", context=222),
+            Model(id="model-a", display_name="Model A New", context=222),
         ]
 
         result = self.apply(models, merge=True)
@@ -194,7 +197,7 @@ class CodexMergeTests(TempDbCase):
 
     def test_replace_removes_old_entries(self) -> None:
         result = self.apply(
-            [core.Model(id="model-c", display_name="Model C", context=77)],
+            [Model(id="model-c", display_name="Model C", context=77)],
             merge=False,
         )
 
@@ -208,7 +211,7 @@ class CodexMergeTests(TempDbCase):
 
 class ModelParsingTests(unittest.TestCase):
     def test_parse_rich_model_metadata(self) -> None:
-        models = core.parse_models_response(
+        models = parse_models_response(
             {
                 "data": [
                     {
@@ -229,13 +232,13 @@ class ModelParsingTests(unittest.TestCase):
         self.assertEqual(0, models[0].output)
 
     def test_parse_preserves_interface_order(self) -> None:
-        models = core.parse_models_response(
+        models = parse_models_response(
             {"data": [{"id": "z-model"}, {"id": "a-model"}, {"id": "m-model"}]}
         )
         self.assertEqual(["z-model", "a-model", "m-model"], [m.id for m in models])
 
     def test_parse_zhipu_style_and_dedupe(self) -> None:
-        models = core.parse_models_response(
+        models = parse_models_response(
             {"models": [{"slug": "glm-4"}, {"slug": "glm-4"}, {"slug": "glm-4-air"}]}
         )
         self.assertEqual(["glm-4", "glm-4-air"], [m.id for m in models])
@@ -244,25 +247,25 @@ class ModelParsingTests(unittest.TestCase):
 class CandidateTests(unittest.TestCase):
     def test_plain_base_url(self) -> None:
         self.assertEqual(
-            ["https://x.com/v1/models"], core.build_candidates("https://x.com")
+            ["https://x.com/v1/models"], endpoints.build_candidates("https://x.com")
         )
 
     def test_version_segment(self) -> None:
         self.assertEqual(
-            ["https://x.com/v1/models"], core.build_candidates("https://x.com/v1")
+            ["https://x.com/v1/models"], endpoints.build_candidates("https://x.com/v1")
         )
         self.assertEqual(
             ["https://x.com/v3/models", "https://x.com/v3/v1/models"],
-            core.build_candidates("https://x.com/v3"),
+            endpoints.build_candidates("https://x.com/v3"),
         )
 
     def test_models_suffix_is_not_duplicated(self) -> None:
         self.assertEqual(
-            ["https://x.com/v1/models"], core.build_candidates("https://x.com/v1/models")
+            ["https://x.com/v1/models"], endpoints.build_candidates("https://x.com/v1/models")
         )
 
     def test_compat_suffix_adds_root_candidates(self) -> None:
-        candidates = core.build_candidates("https://x.com/api/anthropic")
+        candidates = endpoints.build_candidates("https://x.com/api/anthropic")
         self.assertEqual(
             [
                 "https://x.com/api/anthropic/v1/models",
@@ -275,18 +278,18 @@ class CandidateTests(unittest.TestCase):
     def test_full_url_mode(self) -> None:
         self.assertEqual(
             ["https://x.com/v1/models"],
-            core.build_candidates("https://x.com/v1/chat/completions", is_full_url=True),
+            endpoints.build_candidates("https://x.com/v1/chat/completions", is_full_url=True),
         )
 
     def test_override_wins(self) -> None:
         self.assertEqual(
             ["https://y.com/list"],
-            core.build_candidates("https://x.com", override="https://y.com/list"),
+            endpoints.build_candidates("https://x.com", override="https://y.com/list"),
         )
 
     def test_empty_raises(self) -> None:
         with self.assertRaises(ValueError):
-            core.build_candidates("   ")
+            endpoints.build_candidates("   ")
 
 
 class FetchServerCase(unittest.TestCase):
@@ -323,14 +326,14 @@ class FetchServerCase(unittest.TestCase):
 class FetchModelsTests(FetchServerCase):
     def test_success_parses_and_requests_limit(self) -> None:
         base = self.start_server({"/v1/models?limit=1000": (200, self.payload("z", "a"), {})})
-        models, logs = core.fetch_models(f"{base}/v1", "sk-secret")
+        models, logs = endpoints.fetch_models(f"{base}/v1", "sk-secret")
         self.assertEqual(["z", "a"], [m.id for m in models])
         self.assertTrue(any("200" in line for line in logs))
         self.assertEqual("/v1/models?limit=1000", self.requests[0][0])
 
     def test_404_falls_through_to_next_candidate(self) -> None:
         base = self.start_server({"/v1/models?limit=1000": (200, self.payload("a"), {})})
-        models, _logs = core.fetch_models(f"{base}/api/anthropic", "k")
+        models, _logs = endpoints.fetch_models(f"{base}/api/anthropic", "k")
         self.assertEqual(["a"], [m.id for m in models])
         self.assertEqual(
             ["/api/anthropic/v1/models?limit=1000", "/v1/models?limit=1000"],
@@ -340,7 +343,7 @@ class FetchModelsTests(FetchServerCase):
     def test_401_raises_immediately(self) -> None:
         base = self.start_server({"/v1/models?limit=1000": (401, b'{"error":"bad key"}', {})})
         with self.assertRaises(RuntimeError) as ctx:
-            core.fetch_models(f"{base}/v1", "sk-secret")
+            endpoints.fetch_models(f"{base}/v1", "sk-secret")
         self.assertIn("HTTP 401", str(ctx.exception))
         self.assertEqual(1, len(self.requests))
 
@@ -349,13 +352,13 @@ class FetchModelsTests(FetchServerCase):
             {"/v1/models?limit=1000": (302, b"", {"Location": "https://elsewhere/models"})}
         )
         with self.assertRaises(RuntimeError) as ctx:
-            core.fetch_models(f"{base}/v1", "k")
+            endpoints.fetch_models(f"{base}/v1", "k")
         self.assertIn("重定向", str(ctx.exception))
 
     def test_non_json_raises(self) -> None:
         base = self.start_server({"/v1/models?limit=1000": (200, b"<html>nope</html>", {})})
         with self.assertRaises(RuntimeError) as ctx:
-            core.fetch_models(f"{base}/v1", "k")
+            endpoints.fetch_models(f"{base}/v1", "k")
         self.assertIn("不是 JSON", str(ctx.exception))
 
     def test_auth_headers_and_user_agent(self) -> None:
@@ -368,7 +371,7 @@ class FetchModelsTests(FetchServerCase):
             with self.subTest(api_format=api_format):
                 self.requests.clear()
                 base = self.start_server({"/v1/models?limit=1000": (200, self.payload("a"), {})})
-                core.fetch_models(f"{base}/v1", "sk-abc", api_format=api_format, user_agent="MyUA/1.0")
+                endpoints.fetch_models(f"{base}/v1", "sk-abc", api_format=api_format, user_agent="MyUA/1.0")
                 headers = {name.lower(): value for name, value in self.requests[0][1].items()}
                 self.assertEqual(expected, headers.get(header.lower()))
                 self.assertEqual("MyUA/1.0", headers.get("user-agent"))
@@ -377,13 +380,13 @@ class FetchModelsTests(FetchServerCase):
         base = self.start_server({"/v1/models?limit=1000": (401, b'{"key":"sk-secret"}', {})})
         seen: list[str] = []
         with self.assertRaises(RuntimeError):
-            core.fetch_models(f"{base}/v1", "sk-secret", log=seen.append)
+            endpoints.fetch_models(f"{base}/v1", "sk-secret", log=seen.append)
         self.assertTrue(seen)
         self.assertNotIn("sk-secret", "\n".join(seen))
 
     def test_override_skips_derivation(self) -> None:
         base = self.start_server({"/custom/models?limit=1000": (200, self.payload("a"), {})})
-        core.fetch_models(f"{base}/v1", "k", models_url=f"{base}/custom/models")
+        endpoints.fetch_models(f"{base}/v1", "k", models_url=f"{base}/custom/models")
         self.assertEqual(["/custom/models?limit=1000"], [path for path, _h in self.requests])
 
 
@@ -397,9 +400,9 @@ class ApplyTests(TempDbCase):
         conn.commit()
         conn.close()
 
-        result = core.apply_claude(
+        result = actions.apply_claude(
             "claude-1",
-            [core.Model(id="claude-sonnet-4-5", display_name="Sonnet 4.5", description="line1\nline2")],
+            [Model(id="claude-sonnet-4-5", display_name="Sonnet 4.5", description="line1\nline2")],
             gateway_discovery=True,
             db_path=self.db_path,
         )
@@ -432,24 +435,24 @@ class ApplyTests(TempDbCase):
         conn.commit()
         conn.close()
 
-        core.apply_opencode(
-            "oc-1", [core.Model(id="new-model", display_name="New")],
+        actions.apply_opencode(
+            "oc-1", [Model(id="new-model", display_name="New")],
             context=200_000, output=8_192, db_path=self.db_path,
         )
         settings = self.provider_settings("oc-1")
         self.assertEqual(["new-model"], list(settings["models"]))
         self.assertEqual({"context": 200_000, "output": 8_192}, settings["models"]["new-model"]["limit"])
 
-        core.apply_opencode(
-            "oc-1", [core.Model(id="another", context=1_000_000)], merge=True, db_path=self.db_path,
+        actions.apply_opencode(
+            "oc-1", [Model(id="another", context=1_000_000)], merge=True, db_path=self.db_path,
         )
         settings = self.provider_settings("oc-1")
         self.assertEqual(["new-model", "another"], list(settings["models"]))
         self.assertEqual(1_000_000, settings["models"]["another"]["limit"]["context"])
 
     def test_apply_fanout_creates_cards_with_endpoints(self) -> None:
-        result = core.apply_fanout(
-            "provider-1", [core.Model(id="model-x"), core.Model(id="model-y")],
+        result = actions.apply_fanout(
+            "provider-1", [Model(id="model-x"), Model(id="model-y")],
             app_type="codex", name_prefix="中转-", db_path=self.db_path,
         )
         self.assertEqual(2, result["rows"])
@@ -466,10 +469,10 @@ class ApplyTests(TempDbCase):
 
     def test_apply_fanout_rejects_opencode(self) -> None:
         with self.assertRaises(ValueError):
-            core.apply_fanout("provider-1", [core.Model(id="m")], app_type="opencode", db_path=self.db_path)
+            actions.apply_fanout("provider-1", [Model(id="m")], app_type="opencode", db_path=self.db_path)
 
     def test_create_provider_and_delete(self) -> None:
-        created = core.create_provider(
+        created = actions.create_provider(
             "claude", "我的中转", "https://api.example.com/v1/", "sk-1", db_path=self.db_path,
         )
         self.assertTrue(Path(created["backup"]).exists())
@@ -477,7 +480,7 @@ class ApplyTests(TempDbCase):
         self.assertEqual("https://api.example.com/v1", settings["env"]["ANTHROPIC_BASE_URL"])
         self.assertEqual("sk-1", settings["env"]["ANTHROPIC_AUTH_TOKEN"])
 
-        deleted = core.delete_providers("claude", [created["id"]], force=True, db_path=self.db_path)
+        deleted = actions.delete_providers("claude", [created["id"]], force=True, db_path=self.db_path)
         self.assertEqual(1, deleted["deleted"])
         conn = sqlite3.connect(self.db_path)
         left = conn.execute("SELECT COUNT(*) FROM providers WHERE id=?", (created["id"],)).fetchone()[0]
@@ -486,21 +489,21 @@ class ApplyTests(TempDbCase):
 
     def test_delete_refuses_current_card_without_force(self) -> None:
         with self.assertRaises(ValueError):
-            core.delete_providers("codex", ["provider-1"], db_path=self.db_path)
-        core.delete_providers("codex", ["provider-1"], force=True, db_path=self.db_path)
+            actions.delete_providers("codex", ["provider-1"], db_path=self.db_path)
+        actions.delete_providers("codex", ["provider-1"], force=True, db_path=self.db_path)
 
     def test_delete_refuses_default_card(self) -> None:
         with self.assertRaises(ValueError):
-            core.delete_providers("claude", ["default"], force=True, db_path=self.db_path)
+            actions.delete_providers("claude", ["default"], force=True, db_path=self.db_path)
 
     def test_rollback_restores_and_keeps_safety_backup(self) -> None:
-        core.DB_PATH = self.db_path
-        core.CODEX_CATALOG = self.catalog_path
+        storage.DB_PATH = self.db_path
+        storage.CODEX_CATALOG = self.catalog_path
         self.catalog_path.write_text(json.dumps({"models": [{"slug": "old"}]}), encoding="utf-8")
-        backup = core.backup_file(self.catalog_path)
+        backup = storage.backup_file(self.catalog_path)
         self.catalog_path.write_text(json.dumps({"models": [{"slug": "new"}]}), encoding="utf-8")
 
-        result = core.rollback(str(backup), "catalog")
+        result = storage.rollback(str(backup), "catalog")
         self.assertTrue(Path(result["backup"]).exists())
         restored = json.loads(self.catalog_path.read_text(encoding="utf-8"))
         self.assertEqual("old", restored["models"][0]["slug"])
@@ -509,26 +512,26 @@ class ApplyTests(TempDbCase):
 
     def test_rollback_missing_file_raises(self) -> None:
         with self.assertRaises(FileNotFoundError):
-            core.rollback(str(self.root / "nope.bak"), "catalog")
+            storage.rollback(str(self.root / "nope.bak"), "catalog")
 
     def test_backup_names_are_unique_within_same_second(self) -> None:
         target = self.root / "data.json"
         target.write_text("{}", encoding="utf-8")
-        first = core.backup_file(target)
-        second = core.backup_file(target)
+        first = storage.backup_file(target)
+        second = storage.backup_file(target)
         self.assertNotEqual(first, second)
         self.assertTrue(first.exists())
         self.assertTrue(second.exists())
 
-        core.DB_PATH = self.db_path
-        db_first = core.backup_db(self.db_path)
-        db_second = core.backup_db(self.db_path)
+        storage.DB_PATH = self.db_path
+        db_first = storage.backup_db(self.db_path)
+        db_second = storage.backup_db(self.db_path)
         self.assertNotEqual(db_first, db_second)
 
 
 class SmallHelperTests(unittest.TestCase):
     def test_merge_json_entries_replace_dedupes(self) -> None:
-        out, stats = core.merge_json_entries(
+        out, stats = cards.merge_json_entries(
             {"models": [{"model": "old"}]},
             [{"model": "b"}, {"model": "b"}, {"model": "a"}],
             key="model",
@@ -537,37 +540,74 @@ class SmallHelperTests(unittest.TestCase):
         self.assertEqual({"added": 2, "preserved": 0}, stats)
 
     def test_merge_json_entries_skips_blank_keys(self) -> None:
-        out, stats = core.merge_json_entries(None, [{"model": ""}, {"model": "a"}], key="model")
+        out, stats = cards.merge_json_entries(None, [{"model": ""}, {"model": "a"}], key="model")
         self.assertEqual(["a"], [item["model"] for item in out])
         self.assertEqual(1, stats["added"])
 
     def test_parse_pick_ranges_and_bounds(self) -> None:
-        self.assertEqual([1, 3, 4, 5], core.parse_pick("1,3-5,9", 5))
-        self.assertEqual([], core.parse_pick("", 3))
+        self.assertEqual([1, 3, 4, 5], cli.parse_pick("1,3-5,9", 5))
+        self.assertEqual([], cli.parse_pick("", 3))
 
     def test_redact_ignores_short_secrets(self) -> None:
-        self.assertEqual("sk-secret", core.redact("sk-secret", ["sk", ""]))
-        self.assertEqual("***", core.redact("sk-secret", ["sk-secret"]))
+        self.assertEqual("sk-secret", redact("sk-secret", ["sk", ""]))
+        self.assertEqual("***", redact("sk-secret", ["sk-secret"]))
 
     def test_save_and_load_models_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             models = [
-                core.Model(id="a", display_name="A", context=1, output=2, input_modalities=["text"]),
-                core.Model(id="b"),
+                Model(id="a", display_name="A", context=1, output=2, input_modalities=["text"]),
+                Model(id="b"),
             ]
-            js, txt = core.save_models(models, Path(tmp))
+            js, txt = storage.save_models(models, Path(tmp))
             self.assertTrue(js.exists())
             self.assertEqual("a\nb\n", txt.read_text(encoding="utf-8"))
-            loaded = core.load_models(js)
+            loaded = storage.load_models(js)
             self.assertEqual([m.to_dict() for m in models], [m.to_dict() for m in loaded])
 
     def test_build_model_picker_skips_label_when_same(self) -> None:
-        picker = core.build_model_picker([core.Model(id="a", display_name="a")])
+        picker = cards.build_model_picker([Model(id="a", display_name="a")])
         self.assertEqual([{"model": "a"}], picker["options"])
 
     def test_strip_compat_suffix(self) -> None:
-        self.assertEqual("https://x.com", core.strip_compat_suffix("https://x.com/api/anthropic"))
-        self.assertIsNone(core.strip_compat_suffix("https://x.com/v1"))
+        self.assertEqual("https://x.com", endpoints.strip_compat_suffix("https://x.com/api/anthropic"))
+        self.assertIsNone(endpoints.strip_compat_suffix("https://x.com/v1"))
+
+
+class CodexPreviewConsistencyTests(TempDbCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.catalog_path.write_text(
+            json.dumps({"models": [{"slug": "model-a"}]}), encoding="utf-8"
+        )
+
+    def test_preview_matches_applied_counts(self) -> None:
+        request = workflows.ApplyRequest(
+            models=(Model(id="model-b"), Model(id="model-a")),
+            mode="list",
+            app="codex",
+            provider_id="provider-1",
+            merge=True,
+            context=999,
+        )
+
+        text = workflows.preview_summary(request)
+        result = workflows.apply_request(request)
+
+        self.assertIn("合并新增 1 个模型，保留 1 个", text)
+        self.assertEqual(1, result["added"])
+        self.assertEqual(1, result["preserved"])
+        self.assertEqual(2, result["cardRows"])
+        self.assertEqual(2, result["catalogRows"])
+
+    def test_corrupt_catalog_is_rebuilt_instead_of_failing(self) -> None:
+        self.catalog_path.write_text("{not json", encoding="utf-8")
+        request = workflows.ApplyRequest(
+            models=(Model(id="model-x"),), mode="list", app="codex", context=1000
+        )
+
+        text = workflows.preview_summary(request)
+
+        self.assertIn("覆盖写入 1 个模型", text)
 
 
 if __name__ == "__main__":

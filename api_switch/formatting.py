@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
-import ccs_models as core
-
-DEFAULT_CONTEXT = 1_000_000
-DEFAULT_OUTPUT = 131_072
+from .models import Model
 
 _TOKENS_RE = re.compile(r"^(\d+(?:\.\d+)?)([km]?)$")
 
@@ -26,15 +24,19 @@ def parse_tokens(text: str, *, field: str) -> int:
     return value
 
 
-def fmt_ctx(n: int) -> str:
-    n = int(n or 0)
-    if not n:
+def fmt_ctx(number: int) -> str:
+    number = int(number or 0)
+    if not number:
         return ""
-    if n >= 1_000_000:
-        return f"{n / 1_000_000:g}M"
-    if n >= 1000:
-        return f"{n / 1000:g}K"
-    return str(n)
+    if number >= 1_000_000:
+        return f"{number / 1_000_000:g}M"
+    if number >= 1000:
+        return f"{number / 1000:g}K"
+    return str(number)
+
+
+def backup_label(path: object) -> str:
+    return Path(str(path)).name
 
 
 def shorten(text: str, limit: int) -> str:
@@ -44,7 +46,7 @@ def shorten(text: str, limit: int) -> str:
     return text[:head] + "…" + text[-10:]
 
 
-def model_sort_value(model: core.Model, column: str) -> str | int:
+def model_sort_value(model: Model, column: str) -> str | int:
     if column == "id":
         return model.id.lower()
     if column == "name":
@@ -52,22 +54,23 @@ def model_sort_value(model: core.Model, column: str) -> str | int:
     if column == "by":
         return (model.owned_by or "").lower()
     if column == "ctx":
-        return int(getattr(model, "context", 0) or 0)
+        return model.context or 0
     return ""
 
 
-def sort_indices(models: list[core.Model], column: str, descending: bool) -> list[int]:
+def sort_indices(models: list[Model], column: str, descending: bool) -> list[int]:
     order = list(range(len(models)))
-    order.sort(key=lambda i: (model_sort_value(models[i], column), i), reverse=descending)
+    order.sort(key=lambda index: (model_sort_value(models[index], column), index), reverse=descending)
     return order
 
 
-def filter_indices(models: list[core.Model], order: list[int], query: str) -> list[int]:
-    q = (query or "").strip().lower()
-    if not q:
+def filter_indices(models: list[Model], order: list[int], query: str) -> list[int]:
+    keyword = (query or "").strip().lower()
+    if not keyword:
         return list(order)
     return [
-        i
-        for i in order
-        if q in models[i].id.lower() or q in (models[i].display_name or "").lower()
+        index
+        for index in order
+        if keyword in models[index].id.lower()
+        or keyword in (models[index].display_name or "").lower()
     ]

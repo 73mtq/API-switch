@@ -181,7 +181,7 @@ python ccs_models.py --help
 - 每次写入（含新建卡、删除卡）前都会自动备份到 `~/.cc-switch/backups/`，Codex 目录也会单独备份。同一秒内的多次备份会带上序号，不会互相覆盖。
 - 写入后左栏显示最近一次备份文件名，「回滚到备份」按钮变可用，点一下把数据库还原回去。
 - 回滚需要先完全退出 CC Switch；回滚前当前状态会另存一份备份，回滚本身也可以再被回滚。
-- 命令行也可以直接还原：`python -c "import ccs_models as c; print(c.rollback(r'路径'))"`。
+- 命令行也可以直接还原：`python -c "from api_switch import storage; print(storage.rollback(r'路径'))"`。
 
 ---
 
@@ -245,7 +245,7 @@ build.bat
 python -m unittest discover -s tests -v
 ```
 
-覆盖四类内容：模型列表解析与排序过滤、token 数值解析、色板对比度检查、界面装配与交互的冒烟测试（构造窗口、注入模型数据、驱动勾选与校验、随即销毁），以及请求、写入、备份、回滚的完整往返测试（本地 HTTP 服务 + 临时数据库）。
+覆盖：模型列表解析与排序过滤、token 数值解析、色板对比度检查、界面装配与交互的冒烟测试（构造窗口、注入模型数据、驱动勾选与校验、随即销毁）、请求/写入/备份/回滚的完整往返测试（本地 HTTP 服务 + 临时数据库），以及 Codex 预览与实际写入的统计一致性。
 
 ---
 
@@ -273,12 +273,18 @@ python -m unittest discover -s tests -v
 
 | 文件 | 作用 |
 | --- | --- |
-| `app.py` | 程序入口与 `App` 主窗口（tkinter，零第三方依赖） |
-| `ccs_models.py` | 核心逻辑：请求模型列表、读写 CC Switch 数据库/Codex 目录、备份回滚、命令行 |
-| `theme.py` | 浅色 / 深色配色、对比度计算、系统主题检测、布局常量 |
-| `widgets.py` | 自绘部件：圆角按钮、卡片容器、可滚动纵向容器 |
-| `formatting.py` | token 数值解析、上下文格式化、模型列表排序与过滤 |
-| `workflows.py` | 预览摘要与写入编排 |
+| `app.py` | 桌面版入口（tkinter，零第三方依赖） |
+| `ccs_models.py` | 命令行入口 |
+| `api_switch/models.py` | 模型数据结构、`/v1/models` 响应解析 |
+| `api_switch/endpoints.py` | 模型列表地址推导与请求 |
+| `api_switch/storage.py` | 数据库读写、备份回滚、本地模型缓存 |
+| `api_switch/cards.py` | Claude / Codex / OpenCode 卡配置构造（纯函数） |
+| `api_switch/actions.py` | 写入、新建卡、删除卡 |
+| `api_switch/workflows.py` | 预览摘要与写入编排 |
+| `api_switch/cli.py` | 命令行实现 |
+| `api_switch/process.py` | CC Switch 运行状态检测 |
+| `api_switch/formatting.py` | token 数值解析、上下文格式化、排序与过滤 |
+| `api_switch/ui/` | 主窗口、对话框、主题、自绘部件、界面偏好、后台任务 |
 | `tests/` | 单元测试（`python -m unittest discover -s tests`） |
 | `pyproject.toml` | ruff 与 mypy 配置（`ruff check .`、`mypy`） |
 | `build.bat` | PyInstaller 打包脚本 |
