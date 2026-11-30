@@ -1,5 +1,7 @@
 # API Switch
 
+> 状态：可用 · 最后提交 2026-11-04 · 分支 master
+
 给 **CC Switch** 批量导入模型的桌面小工具：填一个中转端点 → 拉取 `/v1/models` → 勾选想要的模型 → 直接写进 CC Switch。
 
 - 只发 `GET /v1/models`，**不产生任何推理费用**
